@@ -8,6 +8,7 @@ import { FollowButton } from "@/components/follow-button";
 import { FollowersModal } from "@/components/followers-modal";
 import { ProfileLocked } from "@/components/profile-locked";
 import { ProfileEditModal } from "@/components/profile-edit-modal";
+import { GoalAddModal } from "@/components/goal-add-modal";
 import type { BrightnessTier, FollowStatus, Goal, User } from "@/lib/types";
 
 export function ProfileView({
@@ -37,6 +38,9 @@ export function ProfileView({
   const [tab, setTab] = useState<"active" | "planned">("active");
   const [openList, setOpenList] = useState<"followers" | "following" | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [startingGoal, setStartingGoal] = useState<Goal | null>(null);
+  const [editingGoal, setEditingGoal] = useState<Goal | null>(null);
 
   return (
     <div className="px-8 py-10">
@@ -121,6 +125,7 @@ export function ProfileView({
               <GoalGrid
                 goals={activeGoals}
                 goalTiers={goalTiers}
+                onEdit={isSelf ? (goal) => setEditingGoal(goal) : undefined}
                 emptyText="No active goals."
               />
             )}
@@ -128,16 +133,16 @@ export function ProfileView({
             {isSelf && tab === "planned" && (
               <GoalGrid
                 goals={plannedGoals}
-                showActivate
+                onStart={(goal) => setStartingGoal(goal)}
+                onEdit={(goal) => setEditingGoal(goal)}
                 emptyText="No planned goals."
               />
             )}
 
             {isSelf && (
-              // NOT IMPLEMENTED — creating a goal is a write, lands in Phase 6.
               <button
-                disabled
-                className="w-full rounded-xl border-2 border-dashed border-border py-3 text-xs text-muted-foreground disabled:opacity-40"
+                onClick={() => setAddOpen(true)}
+                className="w-full rounded-xl border-2 border-dashed border-border py-3 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
               >
                 + Add goal
               </button>
@@ -162,6 +167,29 @@ export function ProfileView({
           onClose={() => setEditOpen(false)}
         />
       )}
+
+      {addOpen && (
+        <GoalAddModal
+          onClose={() => setAddOpen(false)}
+          onCreated={(mode) => setTab(mode)}
+        />
+      )}
+
+      {startingGoal && (
+        <GoalAddModal
+          plannedGoal={startingGoal}
+          onClose={() => setStartingGoal(null)}
+          onCreated={(mode) => setTab(mode)}
+        />
+      )}
+
+      {editingGoal && (
+        <GoalAddModal
+          editGoal={editingGoal}
+          onClose={() => setEditingGoal(null)}
+          onCreated={(m) => setTab(m)}
+        />
+      )}
     </div>
   );
 }
@@ -169,12 +197,14 @@ export function ProfileView({
 function GoalGrid({
   goals,
   goalTiers,
-  showActivate,
+  onStart,
+  onEdit,
   emptyText,
 }: {
   goals: Goal[];
   goalTiers?: Record<string, BrightnessTier>;
-  showActivate?: boolean;
+  onStart?: (goal: Goal) => void;
+  onEdit?: (goal: Goal) => void;
   emptyText: string;
 }) {
   if (goals.length === 0) {
@@ -188,7 +218,8 @@ function GoalGrid({
           key={goal.id}
           goal={goal}
           tier={goalTiers?.[goal.id]}
-          showActivate={showActivate}
+          onStart={onStart ? () => onStart(goal) : undefined}
+          onEdit={onEdit ? () => onEdit(goal) : undefined}
         />
       ))}
     </div>

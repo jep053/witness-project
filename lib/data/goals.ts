@@ -1,9 +1,4 @@
 import { createClient } from '@/lib/supabase/server'
-import {
-  addPlannedGoal,
-  addActiveGoal,
-  activateGoal,
-} from '@/lib/mock-data/goals'
 import type { Goal, GoalCadenceType, CadenceConfig, BrightnessTier } from '@/lib/types'
 
 export async function getGoals(userId: string): Promise<Goal[]> {
@@ -19,6 +14,59 @@ export async function getGoals(userId: string): Promise<Goal[]> {
     return []
   }
   return data as Goal[]
+}
+
+export async function deleteGoalById(
+  userId: string,
+  goalId: string
+): Promise<boolean> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('goals')
+    .delete()
+    .eq('id', goalId)
+    .eq('user_id', userId)
+    .select('id')
+
+  if (error) {
+    console.error('[deleteGoalById] delete failed:', error.message)
+    return false
+  }
+  return (data?.length ?? 0) > 0
+}
+
+export async function updateGoalById(
+  userId: string,
+  goalId: string,
+  fields: {
+    title: string
+    description: string | null
+    cadence?: CadenceConfig
+  }
+): Promise<Goal | null> {
+  const supabase = await createClient()
+
+  let query = supabase
+    .from('goals')
+    .update({
+      title: fields.title,
+      description: fields.description,
+      ...(fields.cadence
+        ? { cadence_type: fields.cadence.type, cadence_config: fields.cadence }
+        : {}),
+    })
+    .eq('id', goalId)
+    .eq('user_id', userId)
+
+  if (fields.cadence) query = query.eq('status', 'active')
+
+  const { data, error } = await query.select().maybeSingle()
+
+  if (error) {
+    console.error('[updateGoalById] update failed:', error.message)
+    return null
+  }
+  return data as Goal | null
 }
 
 export async function getActiveGoals(userId: string): Promise<Goal[]> {
@@ -53,27 +101,87 @@ export async function getPlannedGoals(userId: string): Promise<Goal[]> {
   return data as Goal[]
 }
 
-// Write path — stays on mock until 6-4.
-export async function createPlannedGoal(userId: string, title: string): Promise<Goal> {
-  return addPlannedGoal(userId, title)
+// Write paths. RLS ("Users manage their own goals") checks user_id = auth.uid();
+// the explicit .eq('user_id', …) filters below are belt and braces.
+export async function createPlannedGoal(
+  userId: string,
+  title: string,
+  description: string | null
+): Promise<Goal | null> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('goals')
+    .insert({ user_id: userId, title, description, status: 'planned' })
+    .select()
+    .single()
+
+  if (error) {
+    console.error('[createPlannedGoal] insert failed:', error.message)
+    return null
+  }
+  return data as Goal
 }
 
 export async function createActiveGoal(
   userId: string,
   title: string,
+  description: string | null,
   cadenceType: GoalCadenceType,
-  cadenceConfig: CadenceConfig | null
-): Promise<Goal> {
-  return addActiveGoal(userId, title, cadenceType, cadenceConfig)
+  cadenceConfig: CadenceConfig
+): Promise<Goal | null> {
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('goals')
+    .insert({
+      user_id: userId,
+      title,
+      description,
+      status: 'active',
+      cadence_type: cadenceType,
+      cadence_config: cadenceConfig,
+    })
+    .select()
+    .single()
+
+  if (error) {
+    console.error('[createActiveGoal] insert failed:', error.message)
+    return null
+  }
+  return data as Goal
 }
 
+// Planned → active. Matches only the caller's own goal that is still planned,
+// so a foreign or already-started goal updates 0 rows and returns null.
+// Title / minimum action can be changed in the same write.
 export async function activateGoalById(
+  userId: string,
   goalId: string,
   cadenceType: GoalCadenceType,
-  cadenceConfig: CadenceConfig | null
+  cadenceConfig: CadenceConfig,
+  text?: { title: string; description: string | null }
 ): Promise<Goal | null> {
-  return activateGoal(goalId, cadenceType, cadenceConfig)
+  const supabase = await createClient()
+  const { data, error } = await supabase
+    .from('goals')
+    .update({
+      ...(text ? { title: text.title, description: text.description } : {}),
+      status: 'active',
+      cadence_type: cadenceType,
+      cadence_config: cadenceConfig,
+    })
+    .eq('id', goalId)
+    .eq('user_id', userId)
+    .eq('status', 'planned')
+    .select()
+    .maybeSingle()
+
+  if (error) {
+    console.error('[activateGoalById] update failed:', error.message)
+    return null
+  }
+  return data as Goal | null
 }
+
 
 // Monday–Sunday week containing the given date.
 // ASSUMPTION: fixed calendar week, not a rolling 7-day window.
