@@ -1,47 +1,33 @@
 # Deferred Work
 
-Temporary decisions made to keep the read-only screen phase unblocked.
-Each entry names what to change, where, and which roadmap step unblocks it.
+Temporary decisions and known gaps. Each entry names what to change, where, and
+what unblocks it. Last cleaned: 2026-12-28.
 
 Roadmap reference:
-- **Step 4** — Screen implementation (read-only): My Journey → Others → Notifications → Profile → Settings
-- **Step 5** — RLS policy design
-- **Step 6** — Replace mock data functions with real Supabase queries
+- **Step 4** — Screen implementation (read-only) — done
+- **Step 5** — RLS policy design — done
+- **Step 6** — Replace mock data with real Supabase queries — reads and writes
+  are in; leftovers are listed below
 - **Step 7** — Deployment prep
 
 ---
 
-## Blocked on Step 6 (real Supabase queries)
+## Step 6 leftovers
 
-### Settings controls don't persist
-**Where:** `components/settings-view.tsx`
+### Mock data cleanup (6-5)
+**Where:** `lib/mock-data/`, and anything still importing it
 
-Profile visibility responds to clicks and shows the right explanatory copy per
-option, but the value lives in local React state — nothing is written, so a
-refresh restores the stored value. Notification toggles read real settings and
-are disabled. Password fields are disabled outright.
+Find what still uses it:
 
-**Why the three differ:** visibility is interactive because the copy changes
-per option and needs checking. Toggles are read-only because a switch that
-flips and then silently reverts reads as a bug. Password inputs are disabled
-because typing a password into a form that discards it is worse than not
-offering the field.
+```bash
+grep -rn "mock-data" app components lib scripts --include=*.ts --include=*.tsx | grep -v "^lib/mock-data/"
+```
 
-**To change:** server actions writing `users.profile_visibility` and
-`user_settings`; password changes go through Supabase Auth.
+Known candidates: `getUserPosts`, `getPostById`, `getPendingFollowRequests`.
+Convert each to a real query, then delete `lib/mock-data/`.
 
-### Follow requests can't be accepted or declined
-**Where:** `components/notification-item.tsx`
-
-Accept and Decline render for pending requests and are disabled. Whether they
-appear at all is real: `awaiting_response` checks the underlying follow row,
-so an already-resolved request correctly shows no buttons.
-
-**To change:** wire both to a server action that sets `follows.status` to
-`accepted` or deletes the row. Accepting should also create a
-`follow_accepted` notification for the requester.
-
----
+**Check first:** `scripts/generate-seed.ts` was written to match the mock
+fixtures. Decide whether the seed script is still needed before deleting.
 
 ### Notifications don't link anywhere
 **Where:** `components/notification-item.tsx`
@@ -49,130 +35,157 @@ so an already-resolved request correctly shows no buttons.
 Each row is a static list item. Candle and comment notifications should open
 the post; follow notifications should open the actor's profile.
 
-**Why deferred:** post links need a `/post/[id]` route that doesn't exist and
-isn't in Step 4's scope. Profile links become possible once the Profile
-screen lands, but splitting the two would leave half the rows clickable and
-half not — more confusing than none.
+**Why deferred:** post links need a `/post/[id]` route that doesn't exist.
+Splitting the two kinds would leave half the rows clickable and half not —
+more confusing than none.
 
 **To change:** add `/post/[id]`, then make the whole row a link.
-
----
-
-### Notifications are never marked read
-**Where:** `is_read` is displayed but never written
-
-Unread rows are highlighted and counted in the sidebar badge. Nothing clears
-them, so the badge only grows.
-
-**To change:** mark read on view, or on click once rows are clickable. The
-sidebar count already comes from a separate function, so only the write is
-missing.
-
-### `getCurrentUser()` mock-user fallback
-**Where:** `lib/auth/sessions.ts`
-
-Auth is real Supabase but profiles still come from the mock layer, which is
-keyed by `'user-1'` rather than real auth UUIDs. A fallback to `getUserById('user-1')`
-lets signed-in screens render during Step 4.
-
-**To remove:** delete the `?? await getUserById('user-1')` fallback. The lookup
-should return `null` for a missing profile row, not silently substitute another user.
-
-**Risk if missed:** every signed-in user resolves to the same profile. Not a
-crash — the app looks like it works. Verify by signing in as two accounts.
-
-### Candle toggles are local-only
-**Where:** `components/post-card.tsx` — `CandleButton` state
-
-Clicking a candle toggles local React state so the lit/unlit transition and
-the tap animation can be verified. Nothing is persisted: the state resets on
-refresh, and no row is written to `candle_lights`.
-
-**Why it looks like it works:** this is the risk. The button responds exactly
-as the finished feature will, so it's easy to assume the write path already
-exists. It doesn't — `lib/data/interactions.ts` is read-only.
-
-**To change:** replace the local state with a server action that inserts or
-deletes a `candle_lights` row, and seed the initial `lit` value from whether
-the current user has already lit that post.
-
-**Note:** this deliberately differs from New Record, which tells the user it
-isn't wired up. A candle is tapped casually and often — a notice on every tap
-would be noise, where a single blocked submit is not.
 
 ### Comments are fetched for every post upfront
 **Where:** `lib/data/interactions.ts` — `getComments()`, called from the
 My Journey page for each post
 
 Comment sections are collapsed by default, but every post's comments are
-fetched when the page renders. Against fixtures this costs nothing.
+fetched when the page renders: one round trip per post on every page load, for
+data most visitors never expand.
 
-**Why it needs to change:** with real queries this is one round trip per post
-on every page load, for data most visitors never expand.
-
-**To change:** move the fetch to expand time. PostCard becomes responsible for
-loading its own comments on first open, which means a loading state inside the
-comment section and a client-side call rather than a server prop. Keep
+**To change:** move the fetch to expand time. PostCard loads its own comments
+on first open (loading state inside the section, client-side call). Keep
 `comment_count` on `PostWithMeta` so the button label stays correct without
 fetching.
 
+### Keep `db/` in step with the live database
+The database is changed through the SQL Editor, so `db/` is only a record.
+
+- Save `triggers.sql` as `db/triggers.sql`, re-dump `db/schema.sql`, diff it,
+  and add a line to `db/README.md`: "SQL here records manually applied changes;
+  edit the file first, then run it in the SQL Editor."
+- Copy `sql-record-goals.sql` into `db/` (`user_settings.timezone` column and
+  the `post_goals` policy that only allows your own active goals), then
+  regenerate `lib/types/database.ts` after any schema change.
+- Goals integrity: confirm the two CHECK constraints (`goals_cadence_consistent`,
+  `goals_active_needs_cadence`) are applied. Run the pre-check query first; it
+  must return no rows. Until then `parseCadence` is the only gate.
+
+### Not yet verified
+- A guest submitting New Record is redirected to login.
+- A tag used only on an "Only me" post doesn't appear in other accounts'
+  filters.
+- `post_goals` rejects linking a post to someone else's goal (run the test in
+  a transaction with `set local role authenticated`; see the SQL in the policy
+  notes).
+
 ---
 
-### Avatar images
-**Where:** `components/avatar.tsx`
+## Goals and progress
 
-Avatars render initials over a deterministic color. The `users.avatar_url`
-column exists but is unused.
+### Streak isn't maintained
+**Where:** `goals.streak_count`, `goals.last_recorded_at`
 
-**Why deferred:** image upload requires Supabase Storage, an upload UI,
-resizing, and CDN handling — and upload is a write path, so it can't land
-before Step 6 anyway.
+Nothing writes these columns, and nothing reads them. Decide what a streak
+means for a weekly-count goal, and what changing a goal's frequency does to it,
+before building anything.
 
-**To change:** render `avatar_url` when present, keep the initial-and-color
-version as the fallback for users without an image.
+### Goal links on a post can't change after posting
+**Where:** `app/actions/posts.ts` (links are written once, in `createPost`)
 
----
+Forgetting to link a goal means that check-in is lost. Scheduled together with
+post editing. Until then the link is immutable.
+
+### Changing frequency re-scores the current week
+**Where:** `updateGoal` / `lib/data/goals.ts`
+
+Progress is computed live from this week's linked posts, so a new frequency
+applies to the current week immediately (the edit modal says so). Past weeks
+aren't stored, so nothing historical breaks.
+
+### Daily goals always divide by 7
+**Where:** `completionRatio()` in `lib/data/goals.ts`
+
+A goal started on Thursday can reach at most 4/7 in its first week. Confirmed
+band logic is untouched; revisit only if it feels unfair in use.
+
+### Delete is permanent
+**Where:** goal edit modal → "Delete goal"
+
+Deleting removes the goal and its `post_goals` links (posts stay). `goals.status`
+already allows `archived`, which would keep the record while hiding the goal.
+
+### `getActiveGoals` is called repeatedly
+**Where:** Profile render (page, `getBonfireBrightness`, `getGoalTiers`), plus
+My Journey and `createPost`
+
+Each call is a separate query. Fine for now; pass the list down or cache per
+request if it shows up.
+
+### Time zone has no UI
+**Where:** `user_settings.timezone`, `components/timezone-sync.tsx`
+
+The zone is copied from the browser once per account and browser. There is no
+way to see or change it in Settings, and it defaults to UTC until the first
+sync. Progress is owner-only, so other viewers never see a value computed in a
+different zone.
 
 ### Seeded activity predates the current week
-**Where:** seed data vs `getThisWeekCheckIns()` in `lib/data/goals.ts`
-
-Bonfire brightness counts check-ins within the current Monday–Sunday week.
-The fixtures carry fixed August dates, so once the calendar moves past them
-every goal computes to tier 1 and every bonfire looks unlit.
-
-**Not a bug:** the calculation is correct; the data is simply old.
-
-**To handle:** when verifying bonfire behaviour against real queries, either
-generate check-in dates relative to `now()` in the seed script, or post
-through the app once writes exist.
+**Not a bug.** Seed posts carry August dates, so against seed data alone every
+goal reads tier 1. Post through the app to see real tiers.
 
 ---
 
 ## Blocked on Design
 
 ### Bonfire is a wireframe bar
-**Where:** Profile screen (Step 4, D phase)
+**Where:** Profile screen
 
 Four stacked segments (high / mid / low / off) rather than the intended
-burning-fire visual.
-
-**Why it's fine for now:** what needs verifying is that `getBrightnessTier()`
-returns 1–4 correctly and maps to the right segment. The bar proves that as
-well as an animated flame would.
+burning-fire visual. `getBrightnessTier()` returns 1–4 and maps to the right
+segment, which is what needed proving.
 
 **To change:** swap the component internals only. The `BrightnessTier` (1–4)
-contract stays, so `getBonfireBrightness()` and page code are untouched.
+contract stays. Goal cards draw `tier - 1` flames; tier 1 shows none.
+
+### Avatar images
+**Where:** `components/avatar.tsx`
+
+Avatars render initials over a deterministic color. `users.avatar_url` exists
+but is unused, and the Edit profile row says "Name, bio, profile picture" while
+the picture can't be changed.
+
+**Why deferred:** needs Supabase Storage, an upload UI, resizing and CDN
+handling.
+
+**To change:** render `avatar_url` when present, keep initials as the fallback.
+
+### `display_name` is stored but shown nowhere
+Profile shows `username` only. Decided direction: show `display_name` in the
+Profile header with `username` smaller beneath. `username` stays the immutable
+handle; `display_name` is the only place for non-Latin names.
+
+### Figma still carries retired designs
+- Active goals split into "진행 중 (기록 있음)" and "아직 시작 안 함". The
+  confirmed spec has one grid (the code already follows it).
+- Three-tier post privacy (`Public` / `Followers` / `Private`). The spec uses
+  account-level `profile_visibility` plus a per-post `is_hidden` override; no
+  per-post visibility selector is needed.
+
+Ask David to update the Figma so the two don't drift further.
 
 ---
 
-### GoalCard `hasRecords` split
-**Where:** Profile screen (Step 4, D phase)
+## UI Refactor (one design pass)
 
-David's Figma still splits active goals into "진행 중 (기록 있음)" and
-"아직 시작 안 함". The confirmed spec has no such distinction.
-
-**To do:** drop the `hasRecords` branch when porting; render all active goals
-in one grid. Ask David to update the Figma so the two don't drift further.
+- **Modal accessibility** — `GoalAddModal` and `ProfileEditModal` have no focus
+  trap, no scroll lock, and don't restore focus on close; focus is lost when
+  moving to step 2. Weekly-count buttons are 36px against a 44px target, and
+  small text uses `text-muted-foreground` instead of the higher-contrast
+  `#635a52` (hard-coded in `goal-card.tsx`; make it a token). Consider one real
+  Dialog primitive for all modals (check `components/ui/dialog.tsx`; Base UI's
+  part names differ from the Radix-style API in the Figma code).
+- **FollowButton** — unfollow fires immediately with no confirmation or hover
+  preview ("Following" doesn't read as "Unfollow").
+- **Goal vs tag chips** — selected goals are filled, selected tags are
+  outlined. Confirm the rule in the design pass.
+- **Login / Sign up UI** — both pages are unstyled forms.
 
 ---
 
@@ -205,13 +218,7 @@ Guests can see all sidebar links; non-`/others` links redirect to login.
 
 **To do:** show a message on the login page when `next` is present, explaining
 why they were redirected — framed around starting their own journey rather
-than "make an account". Planned alongside the Others screen.
-
-**Design mismatch:** David's Figma still carries the old three-tier post
-privacy (`Public` / `Followers` / `Private`). The confirmed spec replaced it
-with account-level `profile_visibility` as the master gate plus a per-post
-`is_hidden` override. Ask David to update the Figma so the two don't drift
-further — no per-post visibility selector is needed.
+than "make an account".
 
 ---
 
@@ -225,24 +232,25 @@ carrying a selected tag is deleted, the tag disappears from the chip list while
 the `?tags=` parameter still names it — leaving a filter active with no visible
 way to see it's on.
 
-**Not reachable yet:** there is no delete. The "All" chip clears the parameter,
-so a user can always get out.
+**Not reachable yet:** there is no post delete. The "All" chip clears the
+parameter, so a user can always get out.
 
 **To handle:** when post deletion is built, drop any selected tag ids that no
 longer appear in the user's tag list.
 
 ---
+
 ## Post MVP
 
 ### Tags
-- Ghost tag cleanup: periodic delete of tags with no post_tags rows
-  (rare now: tags are created together with their post; only failure paths leave orphans)
-- Tag merge (admin) and blocklist for tag names
-- getAllTags/searchTags rely on PostgREST's default 1000-row cap; paginate or move to an RPC if the tag list grows
-- Goals: getActiveGoals is called 3x per Profile render (page, getBonfireBrightness, getGoalTiers)
+- Ghost tag cleanup: periodic delete of tags with no `post_tags` rows (rare
+  now: tags are created together with their post; only failure paths leave
+  orphans)
+- Tag merge (admin) and a blocklist for tag names
+- `getAllTags` / `searchTags` rely on PostgREST's default 1000-row cap;
+  paginate or move to an RPC if the tag list grows
 
-## UI Refactor
-- FollowButton UX: unfollow fires immediately on click with no confirmation
-  or hover affordance ("Following" doesn't preview as "Unfollow"). Works
-  correctly, just not discoverable/safe — revisit with the UI design pass.
-- Need to make Login, SignIn UI
+### Account
+- Change password is disabled in Settings (the three fields and the button).
+  It goes through Supabase Auth.
+- Delete account (shown disabled in Settings).
