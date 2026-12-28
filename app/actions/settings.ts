@@ -3,14 +3,32 @@
 import { revalidatePath } from 'next/cache'
 import { requireAuth } from '@/lib/auth/require-auth'
 import { createClient } from '@/lib/supabase/server'
-import type { ProfileVisibility, UserSettings } from '@/lib/types'
+import type { ProfileVisibility } from '@/lib/types'
 
 export type ActionResult = { ok: true } | { error: string }
+
+const VISIBILITIES: readonly string[] = ['public', 'followers_only', 'private']
+
+// The only user_settings columns this action may change. Checked at runtime
+// too: the type alone doesn't stop a direct call from the browser.
+const NOTIFICATION_KEYS = [
+  'notify_candle',
+  'notify_comment',
+  'notify_follow_request',
+  'notify_follow_accepted',
+] as const
+
+export type NotificationKey = (typeof NOTIFICATION_KEYS)[number]
 
 export async function updateProfileVisibility(
   visibility: ProfileVisibility
 ): Promise<ActionResult> {
   const user = await requireAuth('/settings')
+
+  if (!VISIBILITIES.includes(visibility)) {
+    return { error: 'Invalid visibility.' }
+  }
+
   const supabase = await createClient()
 
   const { error } = await supabase
@@ -29,10 +47,18 @@ export async function updateProfileVisibility(
 }
 
 export async function updateNotificationSetting(
-  key: keyof Omit<UserSettings, 'user_id' | 'language'>,
+  key: NotificationKey,
   value: boolean
 ): Promise<ActionResult> {
   const user = await requireAuth('/settings')
+
+  if (!(NOTIFICATION_KEYS as readonly string[]).includes(key)) {
+    return { error: 'Unknown setting.' }
+  }
+  if (typeof value !== 'boolean') {
+    return { error: 'Invalid value.' }
+  }
+
   const supabase = await createClient()
 
   const { error } = await supabase

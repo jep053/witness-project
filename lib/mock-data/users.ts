@@ -55,4 +55,5 @@ export const mockUserSettings: UserSettings[] = mockUsers.map((u) => ({
   notify_follow_request: true,
   notify_follow_accepted: true,
   language: 'en',
+  timezone: 'UTC',
 }))

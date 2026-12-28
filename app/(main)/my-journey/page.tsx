@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getMyPosts } from "@/lib/data/posts";
+import { getActiveGoals } from "@/lib/data/goals";
 import { getAllTags, getMyTags } from "@/lib/data/tags";
 import { getComments } from "@/lib/data/interactions";
 import { NewRecord } from "@/components/new-records";
@@ -18,9 +19,10 @@ export default async function MyJourneyPage({
   const { tags: tagsParam } = await searchParams;
   const selectedTagIds = tagsParam ? tagsParam.split(",").filter(Boolean) : [];
 
-  const [allTags, myTags, posts] = await Promise.all([
+  const [allTags, myTags, activeGoals, posts] = await Promise.all([
     getAllTags(),
     getMyTags(user.id),
+    getActiveGoals(user.id),
     getMyPosts(user.id, selectedTagIds.length > 0 ? selectedTagIds : undefined),
   ]);
 
@@ -33,7 +35,11 @@ export default async function MyJourneyPage({
 
   return (
     <div className="mx-auto max-w-[680px] space-y-5 px-8 py-10">
-      <NewRecord tags={allTags} />
+      <NewRecord
+        tags={allTags}
+        goals={activeGoals}
+        profileHref={`/profile/${user.username}`}
+      />
 
       <TagFilter tags={myTags} selectedIds={selectedTagIds} />
 

@@ -1,4 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
+import { getWeekRange, localDateKey, safeTimeZone } from '@/lib/time/week'
 import type { Goal, GoalCadenceType, CadenceConfig, BrightnessTier } from '@/lib/types'
 
 export async function getGoals(userId: string): Promise<Goal[]> {
@@ -183,63 +184,67 @@ export async function activateGoalById(
 }
 
 
-// Monday–Sunday week containing the given date.
-// ASSUMPTION: fixed calendar week, not a rolling 7-day window.
-function getWeekRange(referenceDate: Date) {
-  const day = referenceDate.getDay()
-  const diffToMonday = day === 0 ? -6 : 1 - day
-  const start = new Date(referenceDate)
-  start.setDate(referenceDate.getDate() + diffToMonday)
-  start.setHours(0, 0, 0, 0)
+// The owner's time zone, for "this week" and "which day" (user_settings is
+// owner-readable under RLS; anyone else gets no row and falls back to UTC).
+async function getUserTimezone(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string
+): Promise<string> {
+  const { data, error } = await supabase
+    .from('user_settings')
+    .select('timezone')
+    .eq('user_id', userId)
+    .maybeSingle()
 
-  const end = new Date(start)
-  end.setDate(start.getDate() + 6)
-  end.setHours(23, 59, 59, 999)
-
-  return { start, end }
+  if (error) {
+    console.error('[getUserTimezone] query failed:', error.message)
+    return 'UTC'
+  }
+  return safeTimeZone(data?.timezone)
 }
 
-// Real check-ins for one goal within the current calendar week.
+// Check-ins for several goals within the current calendar week, in ONE query:
+// goal_id → created_at of every linked post. A hidden ("Only me") post counts
+// too — progress is owner-only, and it is the owner's own record.
 //
-// NOTE: seed posts are dated in August; "this week" is evaluated against
-// the real current date, so against seed data alone this returns 0
-// check-ins and every tier reads as 1 (unlit). Expected — resolves once
-// posts start being created for real through the write path (6-4).
+// NOTE: seed posts are dated in August; "this week" is evaluated against the
+// real current date, so against seed data alone every goal has 0 check-ins and
+// every tier reads as 1 (unlit). Expected.
 async function getThisWeekCheckIns(
   supabase: Awaited<ReturnType<typeof createClient>>,
-  goalId: string,
-  now: Date
-): Promise<{ created_at: string }[]> {
-  const { start, end } = getWeekRange(now)
+  goalIds: string[],
+  weekStart: Date,
+  weekEnd: Date
+): Promise<Map<string, string[]>> {
+  const byGoal = new Map<string, string[]>()
+  if (goalIds.length === 0) return byGoal
 
   const { data, error } = await supabase
     .from('post_goals')
-    .select('posts!inner(created_at)')
-    .eq('goal_id', goalId)
-    .gte('posts.created_at', start.toISOString())
-    .lte('posts.created_at', end.toISOString())
+    .select('goal_id, posts!inner(created_at)')
+    .in('goal_id', goalIds)
+    .gte('posts.created_at', weekStart.toISOString())
+    .lt('posts.created_at', weekEnd.toISOString()) // end is exclusive
 
   if (error) {
     console.error('[getThisWeekCheckIns] query failed:', error.message)
-    return []
+    return byGoal
   }
 
-  return (data ?? []).map((row) => ({
-    created_at: (row.posts as unknown as { created_at: string }).created_at,
-  }))
+  for (const row of data ?? []) {
+    const createdAt = (row.posts as unknown as { created_at: string }).created_at
+    const list = byGoal.get(row.goal_id) ?? []
+    list.push(createdAt)
+    byGoal.set(row.goal_id, list)
+  }
+  return byGoal
 }
 
-async function getGoalCompletionRatio(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  goal: Goal,
-  now: Date
-): Promise<number> {
-  const checkIns = await getThisWeekCheckIns(supabase, goal.id, now)
-
+// Completion ratio (0–1) for one active goal, from its check-ins this week.
+function completionRatio(goal: Goal, checkIns: string[], tz: string): number {
   if (goal.cadence_type === 'daily') {
-    const uniqueDays = new Set(
-      checkIns.map((c) => new Date(c.created_at).toDateString())
-    )
+    // Distinct days on the owner's calendar, so two posts on one day count once.
+    const uniqueDays = new Set(checkIns.map((c) => localDateKey(new Date(c), tz)))
     return Math.min(uniqueDays.size / 7, 1)
   }
 
@@ -247,23 +252,43 @@ async function getGoalCompletionRatio(
     goal.cadence_type === 'weekly_count' &&
     goal.cadence_config?.type === 'weekly_count'
   ) {
+    // Every linked record counts, even several in one day.
     return Math.min(checkIns.length / goal.cadence_config.target, 1)
   }
 
   return 0
 }
 
+// goal id → completion ratio for the user's active goals.
+async function getGoalRatios(userId: string): Promise<Map<string, number>> {
+  const supabase = await createClient()
+  const [activeGoals, tz] = await Promise.all([
+    getActiveGoals(userId),
+    getUserTimezone(supabase, userId),
+  ])
+  if (activeGoals.length === 0) return new Map()
+
+  const { start, end } = getWeekRange(new Date(), tz)
+  const checkIns = await getThisWeekCheckIns(
+    supabase,
+    activeGoals.map((g) => g.id),
+    start,
+    end
+  )
+
+  return new Map(
+    activeGoals.map((goal) => [
+      goal.id,
+      completionRatio(goal, checkIns.get(goal.id) ?? [], tz),
+    ])
+  )
+}
+
 // Bonfire brightness as a 0–1 ratio (average completion across active goals).
 // No active goals → 0 (unlit).
 export async function getBonfireBrightness(userId: string): Promise<number> {
-  const supabase = await createClient()
-  const activeGoals = await getActiveGoals(userId)
-  if (activeGoals.length === 0) return 0
-
-  const now = new Date()
-  const ratios = await Promise.all(
-    activeGoals.map((goal) => getGoalCompletionRatio(supabase, goal, now))
-  )
+  const ratios = [...(await getGoalRatios(userId)).values()]
+  if (ratios.length === 0) return 0
 
   return ratios.reduce((sum, r) => sum + r, 0) / ratios.length
 }
@@ -288,16 +313,9 @@ export function getBrightnessTier(ratio: number): BrightnessTier {
 export async function getGoalTiers(
   userId: string
 ): Promise<Map<string, BrightnessTier>> {
-  const supabase = await createClient()
-  const activeGoals = await getActiveGoals(userId)
-  const now = new Date()
+  const ratios = await getGoalRatios(userId)
 
-  const tiers = await Promise.all(
-    activeGoals.map(async (goal) => {
-      const ratio = await getGoalCompletionRatio(supabase, goal, now)
-      return [goal.id, getBrightnessTier(ratio)] as const
-    })
+  return new Map(
+    [...ratios].map(([goalId, ratio]) => [goalId, getBrightnessTier(ratio)] as const)
   )
-
-  return new Map(tiers)
 }

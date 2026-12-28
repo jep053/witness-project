@@ -16,7 +16,7 @@ const VISIBILITY_OPTIONS: { value: ProfileVisibility; label: string }[] = [
 ];
 
 /** One toggle per notification type — these mirror NotificationType exactly. */
-type NotificationKey = keyof Omit<UserSettings, "user_id" | "language">;
+type NotificationKey = keyof Omit<UserSettings, "user_id" | "language" | "timezone">;
 
 const NOTIFICATION_ROWS: {
   key: NotificationKey;
@@ -82,6 +82,7 @@ export function SettingsView({
       notify_follow_request: true,
       notify_follow_accepted: true,
       language: "en",
+      timezone: "UTC",
     }
   );
 

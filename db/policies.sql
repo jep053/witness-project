@@ -128,6 +128,7 @@ create policy "Post goals follow their post"
 on public.post_goals for select
 using (exists (select 1 from public.posts p where p.id = post_id));
 
+drop policy if exists "Authors manage their post goals" on public.post_goals;
 create policy "Authors manage their post goals"
 on public.post_goals for all
 using (
@@ -140,6 +141,11 @@ with check (
   exists (
     select 1 from public.posts p
     where p.id = post_id and p.user_id = auth.uid()
+  )
+  and exists (
+    select 1 from public.goals g
+    where g.id = goal_id and g.user_id = auth.uid()
+      and g.status = 'active'
   )
 );
 
@@ -280,3 +286,4 @@ with check (auth.uid() is not null);
 
 -- No update or delete policy. A tag row is shared, so renaming or removing
 -- one would reach into other people's posts.
+

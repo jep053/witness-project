@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { requireAuth } from '@/lib/auth/require-auth'
 import { createClient } from '@/lib/supabase/server'
 import { getOrCreateTag } from '@/lib/data/tags'
+import { getActiveGoals } from '@/lib/data/goals'
 import {
   MAX_TAGS_PER_POST,
   normalizeTagName,
@@ -16,6 +17,7 @@ export type CreatePostResult = { post: Post } | { error: string }
 export async function createPost(
   content: string,
   tagNames: string[],
+  goalIds: string[],
   isHidden: boolean,
   currentPath: string
 ): Promise<CreatePostResult> {
@@ -32,6 +34,17 @@ export async function createPost(
   for (const name of names) {
     const problem = validateTagName(name)
     if (problem) return { error: problem }
+  }
+
+  // Linking a post to a goal is a check-in: only your own *active* goals can be
+  // linked. The post_goals RLS policy enforces the same rule in the database
+  // (db/policies.sql); checking here as well gives a readable error message.
+  const linkedGoalIds = [...new Set(goalIds)]
+  if (linkedGoalIds.length > 0) {
+    const active = new Set((await getActiveGoals(user.id)).map((g) => g.id))
+    if (!linkedGoalIds.every((id) => active.has(id))) {
+      return { error: 'One of the goals you picked is no longer active.' }
+    }
   }
 
   const supabase = await createClient()
@@ -67,7 +80,22 @@ export async function createPost(
     }
   }
 
+  if (linkedGoalIds.length > 0) {
+    const { error: goalLinkError } = await supabase
+      .from('post_goals')
+      .insert(linkedGoalIds.map((goalId) => ({ post_id: post.id, goal_id: goalId })))
+
+    if (goalLinkError) {
+      console.error('[createPost] goal link failed:', goalLinkError.message)
+      // Same rollback as tags: post_tags / post_goals cascade with the post.
+      await supabase.from('posts').delete().eq('id', post.id)
+      return { error: 'Could not link your goals. Please try again.' }
+    }
+  }
+
   revalidatePath('/my-journey')
   revalidatePath('/others')
+  // Check-ins move the Bonfire and goal tiers on the profile.
+  revalidatePath('/profile', 'layout')
   return { post: post as Post }
 }

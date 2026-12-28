@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "17.1"
   }
   public: {
     Tables: {
@@ -21,6 +21,7 @@ export type Database = {
           post_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -58,6 +59,7 @@ export type Database = {
           post_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -98,6 +100,7 @@ export type Database = {
           id: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           accepted_at?: string | null
           created_at?: string
@@ -144,6 +147,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           cadence_config?: Json | null
           cadence_type?: string | null
@@ -188,6 +192,7 @@ export type Database = {
           sender_id: string
           type: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -235,6 +240,7 @@ export type Database = {
           goal_id: string
           post_id: string
         }
+        ComputedFields: never
         Insert: {
           goal_id: string
           post_id: string
@@ -265,6 +271,7 @@ export type Database = {
           post_id: string
           tag_id: string
         }
+        ComputedFields: never
         Insert: {
           post_id: string
           tag_id: string
@@ -299,6 +306,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -330,6 +338,7 @@ export type Database = {
           id: string
           name: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           name: string
@@ -347,14 +356,17 @@ export type Database = {
           notify_comment: boolean
           notify_follow_accepted: boolean
           notify_follow_request: boolean
+          timezone: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           language?: string
           notify_candle?: boolean
           notify_comment?: boolean
           notify_follow_accepted?: boolean
           notify_follow_request?: boolean
+          timezone?: string
           user_id: string
         }
         Update: {
@@ -363,6 +375,7 @@ export type Database = {
           notify_comment?: boolean
           notify_follow_accepted?: boolean
           notify_follow_request?: boolean
+          timezone?: string
           user_id?: string
         }
         Relationships: [
@@ -385,6 +398,7 @@ export type Database = {
           profile_visibility: string
           username: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           bio?: string | null
