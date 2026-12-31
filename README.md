@@ -12,7 +12,8 @@ Your active goals feed a single bonfire whose brightness reflects how
 consistently you've shown up this week. Each goal contributes a 0–1 ratio
 (days recorded ÷ 7 for daily goals, check-ins ÷ target for weekly ones).
 Those ratios are averaged first, and only then quantized into four
-brightness tiers.
+brightness tiers. A week runs Monday to Sunday in your own time zone, and
+records marked "Only me" still count.
 
 The order matters. Quantizing each goal before averaging collapses the
 detail. Two goals at 49% and 51% would land in different tiers and average
@@ -42,10 +43,11 @@ brand, Lora italic for usernames.
 ## Running locally
 
 ```bash
-git clone [https://github.com/jep053/witness-project.git](https://github.com/jep053/witness-project.git)
+git clone https://github.com/jep053/witness-project.git
 cd witness-project
 npm install
 npm run dev
+```
 
 Create `.env.local` with your Supabase project credentials:
 
@@ -59,22 +61,27 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=
 ```
 app/
   (main)/          Screens with the sidebar
+  actions/         Server actions — every write goes through here
   auth/            Login and signup
 components/        Shared UI
+db/                SQL record of the database (see db/README.md)
 lib/
   auth/            Session helpers, route guards
   data/            Data access — async functions only
-  mock-data/       Fixtures, replaced by real queries in Step 6
   supabase/        Client and server instances
-  types/
+  time/            Week boundaries in the user's time zone
+  types/           Generated database types and domain types
+  validation/      Input rules shared by forms and server actions
 proxy.ts           Route protection (renamed from middleware.ts in Next.js 16)
 ```
 
 ## Conventions
 
 **Screens never call Supabase directly.** Every read goes through an `async`
-function in `lib/data/`. Those functions currently return mock fixtures; when
-real queries land, only their bodies change and no call site is touched.
+function in `lib/data/`, and every write goes through a server action in
+`app/actions/`. Actions validate their input again on the server: checks in
+the browser are for usability, not security. Row-level security in the
+database is the last line of defence.
 
 **Code, comments, and commit messages are in English** so the codebase stays
 open to collaborators.
@@ -99,10 +106,10 @@ actually used, so the list reflects them rather than everyone.
 | 1. Foundations — schema, Supabase, auth, route protection | Done |
 | 2. Data layer — types, fixtures, access functions | Done |
 | 3. Design alignment — tokens, Figma reconciliation | Done |
-| 4. Screens (read-only) | In progress |
-| 5. RLS policies | |
-| 6. Real Supabase queries | |
-| 7. Deployment prep | |
+| 4. Screens (read-only) | Done |
+| 5. RLS policies | Done |
+| 6. Real Supabase queries and write paths | Done |
+| 7. Deployment prep | Next |
 
 RLS is deliberately designed **before** queries are swapped in. Writing every
 query against an unprotected database and enabling RLS afterwards means a
