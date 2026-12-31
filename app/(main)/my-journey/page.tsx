@@ -26,6 +26,16 @@ export default async function MyJourneyPage({
     getMyPosts(user.id, selectedTagIds.length > 0 ? selectedTagIds : undefined),
   ]);
 
+  // A selected tag can disappear once its last post is edited or deleted.
+  // If none of the selected tags exist any more, drop the filter instead of
+  // showing an empty list with no visible reason.
+  const liveSelectedIds = selectedTagIds.filter((id) =>
+    myTags.some((t) => t.id === id)
+  );
+  if (selectedTagIds.length > 0 && liveSelectedIds.length === 0) {
+    redirect("/my-journey");
+  }
+
   // See DEFERRED.md — this fetches comments for collapsed sections too.
   const commentsByPost = Object.fromEntries(
     await Promise.all(
@@ -41,7 +51,7 @@ export default async function MyJourneyPage({
         profileHref={`/profile/${user.username}`}
       />
 
-      <TagFilter tags={myTags} selectedIds={selectedTagIds} />
+      <TagFilter tags={myTags} selectedIds={liveSelectedIds} />
 
       {posts.length === 0 ? (
         <p className="py-16 text-center text-sm text-muted-foreground">
@@ -56,6 +66,8 @@ export default async function MyJourneyPage({
               key={post.id}
               post={post}
               comments={commentsByPost[post.id] ?? []}
+              editable
+              allTags={allTags}
             />
           ))}
         </div>

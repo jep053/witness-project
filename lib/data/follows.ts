@@ -1,5 +1,4 @@
 import { createClient } from '@/lib/supabase/server'
-import { mockFollows } from '@/lib/mock-data/follows'
 import type { Follow, User } from '@/lib/types'
 
 // Accepted only — a pending request isn't a follower yet.
@@ -56,13 +55,6 @@ export async function getFollowBetween(
     return null
   }
   return data as Follow | null
-}
-
-// TODO(6-4): convert when the follow-request accept/decline screen lands.
-export async function getPendingFollowRequests(userId: string): Promise<Follow[]> {
-  return mockFollows.filter(
-    (f) => f.followee_id === userId && f.status === 'pending'
-  )
 }
 
 // Accepted follows only — a pending request grants no access to

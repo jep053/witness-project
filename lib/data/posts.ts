@@ -1,15 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
-
-import { mockPosts, mockPostTags } from '@/lib/mock-data/posts'
-import { mockTags } from '@/lib/mock-data/tags'
-import { mockGoals } from '@/lib/mock-data/goals'
-import { mockPostGoals } from '@/lib/mock-data/post-goals'
-import { mockCandles, mockComments } from '@/lib/mock-data/interactions'
-import type { Post, Tag, Goal } from '@/lib/types'
-
-import { mockUsers } from '@/lib/mock-data/users'
 import { getFollowingIds } from '@/lib/data/follows'
-import type { User } from '@/lib/types'
+import type { Post, Tag, Goal, User } from '@/lib/types'
 
 export interface FeedPost extends PostWithMeta {
   author: Pick<User, 'id' | 'username'>
@@ -79,37 +70,19 @@ export async function getFeedPosts(
   })
 }
 
+/** Only what a post card needs. Goals' minimum action text stays out of feed props. */
+export type PostGoal = Pick<Goal, 'id' | 'title'>
+
 export interface PostWithMeta extends Post {
   tags: Tag[]
-  goals: Goal[] // goals this post counted as a check-in toward
+  goals: PostGoal[] // goals this post counted as a check-in toward
   candle_count: number
   comment_count: number
   /** Whether the viewer (if signed in) has lit a candle on this post. */
   viewer_has_lit: boolean
 }
 
-// Mock-based single-post meta lookup — still backs getUserPosts/getPostById
-// until the Others/Profile screens' write paths land.
-function attachMeta(post: Post): PostWithMeta {
-  const tagIds = mockPostTags
-    .filter((pt) => pt.post_id === post.id)
-    .map((pt) => pt.tag_id)
-
-  const goalIds = mockPostGoals
-    .filter((pg) => pg.post_id === post.id)
-    .map((pg) => pg.goal_id)
-
-  return {
-    ...post,
-    tags: mockTags.filter((t) => tagIds.includes(t.id)),
-    goals: mockGoals.filter((g) => goalIds.includes(g.id)),
-    candle_count: mockCandles.filter((c) => c.post_id === post.id).length,
-    comment_count: mockComments.filter((c) => c.post_id === post.id).length,
-    viewer_has_lit: false,
-  }
-}
-
-// Real Supabase batch meta lookup — backs getMyPosts/getFeedPosts. Kept as
+// Batch meta lookup — backs getMyPosts/getFeedPosts. Kept as
 // parallel single-table queries deliberately, so each table's RLS can be
 // verified independently. Collapse into one nested select once all four
 // (five, with candle_lights doubling as count + viewer-lit lookup) are
@@ -124,7 +97,7 @@ async function attachMetaBatch(
 
   const [tagsRes, goalsRes, candlesRes, commentsRes] = await Promise.all([
     supabase.from('post_tags').select('post_id, tags(*)').in('post_id', postIds),
-    supabase.from('post_goals').select('post_id, goals(*)').in('post_id', postIds),
+    supabase.from('post_goals').select('post_id, goals(id, title)').in('post_id', postIds),
     supabase.from('candle_lights').select('post_id, user_id').in('post_id', postIds),
     supabase.from('comments').select('post_id').in('post_id', postIds),
   ])
@@ -141,10 +114,10 @@ async function attachMetaBatch(
     tagsByPost.set(row.post_id, list)
   }
 
-  const goalsByPost = new Map<string, Goal[]>()
+  const goalsByPost = new Map<string, PostGoal[]>()
   for (const row of goalsRes.data ?? []) {
     const list = goalsByPost.get(row.post_id) ?? []
-    if (row.goals) list.push(row.goals as unknown as Goal)
+    if (row.goals) list.push(row.goals as unknown as PostGoal)
     goalsByPost.set(row.post_id, list)
   }
 
@@ -163,7 +136,7 @@ async function attachMetaBatch(
   return posts.map((post) => ({
     ...post,
     tags: tagsByPost.get(post.id) ?? [],
-    goals: goalsByPost.get(post.id) ?? [],
+    goals: (goalsByPost.get(post.id) ?? []).sort((a, b) => a.title.localeCompare(b.title)),
     candle_count: candleCountByPost.get(post.id) ?? 0,
     comment_count: commentCountByPost.get(post.id) ?? 0,
     viewer_has_lit: litByViewerPost.has(post.id),
@@ -207,30 +180,4 @@ export async function getMyPosts(
   }
 
   return attachMetaBatch(supabase, posts, userId)
-}
-
-// Posts from a specific user, respecting is_hidden — used on Others' profile pages.
-// Visibility (profile_visibility) should be checked by the caller before
-// calling this, since that's an account-level gate, not a post-level one.
-export async function getUserPosts(
-  userId: string,
-  tagIds?: string[]
-): Promise<PostWithMeta[]> {
-  let posts = mockPosts.filter((p) => p.user_id === userId && !p.is_hidden)
-
-  if (tagIds && tagIds.length > 0) {
-    const matchingPostIds = new Set(
-      mockPostTags
-        .filter((pt) => tagIds.includes(pt.tag_id))
-        .map((pt) => pt.post_id)
-    )
-    posts = posts.filter((p) => matchingPostIds.has(p.id))
-  }
-
-  return posts.map(attachMeta).sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-}
-
-export async function getPostById(postId: string): Promise<PostWithMeta | null> {
-  const post = mockPosts.find((p) => p.id === postId)
-  return post ? attachMeta(post) : null
 }

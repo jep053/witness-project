@@ -48,6 +48,166 @@ $$;
 ALTER FUNCTION "public"."can_view_profile"("viewer" "uuid", "target" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."handle_follow_accepted"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+declare
+  wants_notif boolean;
+begin
+  if old.status = 'pending' and new.status = 'accepted' then
+    select notify_follow_accepted into wants_notif
+    from public.user_settings
+    where user_id = new.follower_id;
+
+    if coalesce(wants_notif, true) is false then
+      return new;
+    end if;
+
+    insert into public.notifications (sender_id, receiver_id, type, post_id)
+    values (new.followee_id, new.follower_id, 'follow_accepted', null);
+  end if;
+
+  return new;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."handle_follow_accepted"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."handle_new_candle"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+declare
+  post_owner uuid;
+  wants_notif boolean;
+begin
+  select user_id into post_owner from public.posts where id = new.post_id;
+
+  -- No notification for lighting your own post's candle.
+  if post_owner is null or post_owner = new.user_id then
+    return new;
+  end if;
+
+  select notify_candle into wants_notif
+  from public.user_settings
+  where user_id = post_owner;
+
+  if coalesce(wants_notif, true) is false then
+    return new;
+  end if;
+
+  -- Toggling the same candle off/on repeatedly shouldn't spam the author
+  -- with duplicate notifications for the same (sender, post).
+  if exists (
+    select 1 from public.notifications
+    where sender_id = new.user_id
+      and receiver_id = post_owner
+      and post_id = new.post_id
+      and type = 'candle'
+  ) then
+    return new;
+  end if;
+
+  insert into public.notifications (sender_id, receiver_id, type, post_id)
+  values (new.user_id, post_owner, 'candle', new.post_id);
+
+  return new;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."handle_new_candle"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."handle_new_comment"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+declare
+  post_owner uuid;
+  wants_notif boolean;
+begin
+  select user_id into post_owner from public.posts where id = new.post_id;
+
+  if post_owner is null or post_owner = new.user_id then
+    return new;
+  end if;
+
+  select notify_comment into wants_notif
+  from public.user_settings
+  where user_id = post_owner;
+
+  if coalesce(wants_notif, true) is false then
+    return new;
+  end if;
+
+  -- Each comment is distinct content, so no dedup here (unlike candles).
+  insert into public.notifications (sender_id, receiver_id, type, post_id)
+  values (new.user_id, post_owner, 'comment', new.post_id);
+
+  return new;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."handle_new_comment"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."handle_new_follow_request"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+declare
+  wants_notif boolean;
+begin
+  if new.status <> 'pending' then
+    return new;
+  end if;
+
+  select notify_follow_request into wants_notif
+  from public.user_settings
+  where user_id = new.followee_id;
+
+  if coalesce(wants_notif, true) is false then
+    return new;
+  end if;
+
+  insert into public.notifications (sender_id, receiver_id, type, post_id)
+  values (new.follower_id, new.followee_id, 'follow_request', null);
+
+  return new;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."handle_new_follow_request"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."handle_new_user"() RETURNS "trigger"
+    LANGUAGE "plpgsql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+begin
+  insert into public.users (id, username)
+  values (
+    new.id,
+    new.raw_user_meta_data ->> 'username'
+  );
+
+  insert into public.user_settings (user_id)
+  values (new.id);
+
+  return new;
+end;
+$$;
+
+
+ALTER FUNCTION "public"."handle_new_user"() OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."is_accepted_follower"("follower" "uuid", "followee" "uuid") RETURNS boolean
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public'
@@ -63,6 +223,46 @@ $$;
 
 
 ALTER FUNCTION "public"."is_accepted_follower"("follower" "uuid", "followee" "uuid") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."update_post"("p_post_id" "uuid", "p_content" "text", "p_tag_ids" "uuid"[], "p_is_hidden" boolean) RETURNS "void"
+    LANGUAGE "plpgsql"
+    SET "search_path" TO 'public'
+    AS $$
+begin
+  if btrim(coalesce(p_content, '')) = '' then
+    raise exception 'content is empty' using errcode = '22023';
+  end if;
+  if p_is_hidden is null then
+    raise exception 'is_hidden is required' using errcode = '22023';
+  end if;
+
+  update public.posts
+     set content = btrim(p_content),
+         is_hidden = p_is_hidden
+   where id = p_post_id
+     and user_id = auth.uid();
+
+  if not found then
+    raise exception 'post not found' using errcode = 'P0002';
+  end if;
+
+  delete from public.post_tags
+   where post_id = p_post_id
+     and tag_id <> all (coalesce(p_tag_ids, '{}'));
+
+  insert into public.post_tags (post_id, tag_id)
+  select p_post_id, t.tag_id
+  from (select distinct unnest(coalesce(p_tag_ids, '{}')) as tag_id) t
+  where not exists (
+    select 1 from public.post_tags pt
+    where pt.post_id = p_post_id and pt.tag_id = t.tag_id
+  );
+end;
+$$;
+
+
+ALTER FUNCTION "public"."update_post"("p_post_id" "uuid", "p_content" "text", "p_tag_ids" "uuid"[], "p_is_hidden" boolean) OWNER TO "postgres";
 
 SET default_tablespace = '';
 
@@ -118,6 +318,8 @@ CREATE TABLE IF NOT EXISTS "public"."goals" (
     "streak_count" integer DEFAULT 0 NOT NULL,
     "last_recorded_at" timestamp with time zone,
     "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "goals_active_needs_cadence" CHECK ((("status" <> 'active'::"text") OR ("cadence_type" IS NOT NULL))),
+    CONSTRAINT "goals_cadence_consistent" CHECK (((("cadence_type" IS NULL) AND ("cadence_config" IS NULL)) OR (("cadence_type" IS NOT NULL) AND COALESCE((("cadence_config" ->> 'type'::"text") = "cadence_type"), false)))),
     CONSTRAINT "goals_cadence_type_check" CHECK (("cadence_type" = ANY (ARRAY['daily'::"text", 'weekly_count'::"text"]))),
     CONSTRAINT "goals_status_check" CHECK (("status" = ANY (ARRAY['planned'::"text", 'active'::"text", 'archived'::"text"])))
 );
@@ -133,7 +335,8 @@ CREATE TABLE IF NOT EXISTS "public"."notifications" (
     "type" "text" NOT NULL,
     "post_id" "uuid",
     "is_read" boolean DEFAULT false NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    CONSTRAINT "notifications_type_check" CHECK (("type" = ANY (ARRAY['candle'::"text", 'comment'::"text", 'follow_request'::"text", 'follow_accepted'::"text"])))
 );
 
 
@@ -186,8 +389,11 @@ CREATE TABLE IF NOT EXISTS "public"."user_settings" (
     "notify_comment" boolean DEFAULT true NOT NULL,
     "notify_follow_request" boolean DEFAULT true NOT NULL,
     "notify_follow_accepted" boolean DEFAULT true NOT NULL,
-    "language" "text" DEFAULT 'en'::"text" NOT NULL
+    "language" "text" DEFAULT 'en'::"text" NOT NULL,
+    "timezone" "text" DEFAULT 'UTC'::"text" NOT NULL,
+    CONSTRAINT "user_settings_timezone_len" CHECK (("char_length"("timezone") <= 64))
 );
+ALTER TABLE ONLY "public"."user_settings" ALTER COLUMN "timezone" SET (pg_attver=14461960280);
 
 
 ALTER TABLE "public"."user_settings" OWNER TO "postgres";
@@ -319,6 +525,26 @@ CREATE INDEX "idx_posts_user_id" ON "public"."posts" USING "btree" ("user_id");
 
 
 
+CREATE UNIQUE INDEX "tags_name_lower_key" ON "public"."tags" USING "btree" ("lower"("name"));
+
+
+
+CREATE OR REPLACE TRIGGER "on_candle_light_created" AFTER INSERT ON "public"."candle_lights" FOR EACH ROW EXECUTE FUNCTION "public"."handle_new_candle"();
+
+
+
+CREATE OR REPLACE TRIGGER "on_comment_created" AFTER INSERT ON "public"."comments" FOR EACH ROW EXECUTE FUNCTION "public"."handle_new_comment"();
+
+
+
+CREATE OR REPLACE TRIGGER "on_follow_accepted" AFTER UPDATE ON "public"."follows" FOR EACH ROW EXECUTE FUNCTION "public"."handle_follow_accepted"();
+
+
+
+CREATE OR REPLACE TRIGGER "on_follow_request_created" AFTER INSERT ON "public"."follows" FOR EACH ROW EXECUTE FUNCTION "public"."handle_new_follow_request"();
+
+
+
 ALTER TABLE ONLY "public"."candle_lights"
     ADD CONSTRAINT "candle_lights_post_id_fkey" FOREIGN KEY ("post_id") REFERENCES "public"."posts"("id") ON DELETE CASCADE;
 
@@ -406,9 +632,11 @@ ALTER TABLE ONLY "public"."users"
 
 CREATE POLICY "Authors manage their post goals" ON "public"."post_goals" USING ((EXISTS ( SELECT 1
    FROM "public"."posts" "p"
-  WHERE (("p"."id" = "post_goals"."post_id") AND ("p"."user_id" = "auth"."uid"()))))) WITH CHECK ((EXISTS ( SELECT 1
+  WHERE (("p"."id" = "post_goals"."post_id") AND ("p"."user_id" = "auth"."uid"()))))) WITH CHECK (((EXISTS ( SELECT 1
    FROM "public"."posts" "p"
-  WHERE (("p"."id" = "post_goals"."post_id") AND ("p"."user_id" = "auth"."uid"())))));
+  WHERE (("p"."id" = "post_goals"."post_id") AND ("p"."user_id" = "auth"."uid"())))) AND (EXISTS ( SELECT 1
+   FROM "public"."goals" "g"
+  WHERE (("g"."id" = "post_goals"."goal_id") AND ("g"."user_id" = "auth"."uid"()) AND ("g"."status" = 'active'::"text"))))));
 
 
 
@@ -592,9 +820,45 @@ GRANT ALL ON FUNCTION "public"."can_view_profile"("viewer" "uuid", "target" "uui
 
 
 
+GRANT ALL ON FUNCTION "public"."handle_follow_accepted"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_follow_accepted"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_follow_accepted"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."handle_new_candle"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_new_candle"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_new_candle"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."handle_new_comment"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_new_comment"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_new_comment"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."handle_new_follow_request"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_new_follow_request"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_new_follow_request"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."handle_new_user"() TO "anon";
+GRANT ALL ON FUNCTION "public"."handle_new_user"() TO "authenticated";
+GRANT ALL ON FUNCTION "public"."handle_new_user"() TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."is_accepted_follower"("follower" "uuid", "followee" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."is_accepted_follower"("follower" "uuid", "followee" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."is_accepted_follower"("follower" "uuid", "followee" "uuid") TO "service_role";
+
+
+
+REVOKE ALL ON FUNCTION "public"."update_post"("p_post_id" "uuid", "p_content" "text", "p_tag_ids" "uuid"[], "p_is_hidden" boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION "public"."update_post"("p_post_id" "uuid", "p_content" "text", "p_tag_ids" "uuid"[], "p_is_hidden" boolean) TO "authenticated";
+GRANT ALL ON FUNCTION "public"."update_post"("p_post_id" "uuid", "p_content" "text", "p_tag_ids" "uuid"[], "p_is_hidden" boolean) TO "service_role";
 
 
 

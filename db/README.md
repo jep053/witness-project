@@ -1,37 +1,35 @@
 # Database
 
-SQL that isn't captured by the Supabase dashboard. Kept here so the database
-can be rebuilt from scratch — for a fresh project, a second environment, or a
-collaborator setting up their own.
+SQL for the Supabase database. The database itself is changed by hand in the
+SQL Editor, so these files are the record of what was applied.
 
-Run in this order:
+**Workflow:** edit the file first, then run it in the SQL Editor, then
+re-dump `schema.sql` and review `git diff db/schema.sql`. Regenerate
+`lib/types/database.ts` after any schema change.
 
-| File | What it does |
+| File | What it holds |
 |---|---|
-| `functions.sql` | Two helper functions the policies depend on |
-| `policies.sql` | RLS policies for all 11 tables |
-| `verify.sql` | Checks the policies behave as intended |
+| `schema.sql` | Snapshot from `npx supabase db dump` (public schema). Generated, not edited by hand. |
+| `functions.sql` | Helper functions, including `can_view_profile()` (used by the policies) and `update_post()` (edit a post's text, tags and "Only me" in one transaction) |
+| `policies.sql` | RLS policies |
+| `triggers.sql` | Triggers and integrity guards (CHECK constraints on goals, etc.) |
+| `verify.sql` | Checks that the visibility policies behave as intended |
 
-Table definitions are not here yet — the schema was created through the
-dashboard. If this project is ever rebuilt elsewhere, a `schema.sql` will need
-to be exported first.
+The hand-written files are the readable source for the rules. `schema.sql`
+should match them; if a diff shows otherwise, the live database was changed
+without updating the files.
+
+Rebuilding an empty project from these files has not been tried yet (see
+`DEFERRED.md`). The accounts in `auth.users` must exist first, because
+`public.users.id` is a foreign key to it.
 
 ## Seed data
 
-`scripts/generate-seed.ts` produces fixtures matching `lib/mock-data/`:
-
-```bash
-npx tsx scripts/generate-seed.ts > seed.sql
-```
-
-The five accounts it expects must exist in `auth.users` first, since
-`public.users.id` is a foreign key to it. Create them from the dashboard with
-Auto Confirm enabled, then paste their UUIDs into `AUTH_UUIDS` in the script.
-
-The fixtures aren't arbitrary. They cover every branch the visibility rules
-have: a public account, a followers-only account that is followed, one that
-isn't, a private account, and a pending request alongside an accepted one.
-Anything that changes those combinations weakens what `verify.sql` proves.
+There is none in the repository. The original fixtures (five accounts that
+cover every visibility branch: public, followers-only followed and not
+followed, private, and a pending request next to an accepted one) were loaded
+once and are still in the hosted database. The generator script and the mock
+data were removed on 2026-12-30; they are in git history.
 
 ## Changing the visibility rules
 

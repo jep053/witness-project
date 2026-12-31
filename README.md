@@ -42,11 +42,10 @@ brand, Lora italic for usernames.
 ## Running locally
 
 ```bash
-git clone https://github.com/<owner>/witness-project.git
+git clone [https://github.com/jep053/witness-project.git](https://github.com/jep053/witness-project.git)
 cd witness-project
 npm install
 npm run dev
-```
 
 Create `.env.local` with your Supabase project credentials:
 

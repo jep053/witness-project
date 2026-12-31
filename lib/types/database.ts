@@ -432,6 +432,15 @@ export type Database = {
         Args: { followee: string; follower: string }
         Returns: boolean
       }
+      update_post: {
+        Args: {
+          p_content: string
+          p_is_hidden: boolean
+          p_post_id: string
+          p_tag_ids: string[]
+        }
+        Returns: undefined
+      }
     }
     Enums: {
       [_ in never]: never

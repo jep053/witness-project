@@ -50,6 +50,23 @@ alter table public.notifications
 create unique index if not exists tags_name_lower_key
   on public.tags (lower(name));
 
+-- Active goals must have a cadence, and cadence_type must match
+-- cadence_config->>'type' (or both be null for planned goals).
+alter table public.goals
+  drop constraint if exists goals_cadence_consistent;
+alter table public.goals
+  add constraint goals_cadence_consistent check (
+    (cadence_type is null and cadence_config is null)
+    or (cadence_type is not null and coalesce(cadence_config ->> 'type' = cadence_type, false))
+  );
+
+alter table public.goals
+  drop constraint if exists goals_active_needs_cadence;
+alter table public.goals
+  add constraint goals_active_needs_cadence check (
+    status <> 'active' or cadence_type is not null
+  );
+
 -- ── 3. Notifications ────────────────────────────────────────────────────
 -- notifications has no INSERT policy; these SECURITY DEFINER triggers are
 -- the only way rows get created. Shared rules: no notification for acting

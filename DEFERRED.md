@@ -1,33 +1,18 @@
 # Deferred Work
 
 Temporary decisions and known gaps. Each entry names what to change, where, and
-what unblocks it. Last cleaned: 2026-12-28.
+what unblocks it. Last cleaned: 2026-12-31.
 
 Roadmap reference:
 - **Step 4** — Screen implementation (read-only) — done
 - **Step 5** — RLS policy design — done
-- **Step 6** — Replace mock data with real Supabase queries — reads and writes
-  are in; leftovers are listed below
+- **Step 6** — Replace mock data with real Supabase queries — done; `lib/mock-data/`
+  and the seed script were removed (2026-12-30, see git history)
 - **Step 7** — Deployment prep
 
 ---
 
-## Step 6 leftovers
-
-### Mock data cleanup (6-5)
-**Where:** `lib/mock-data/`, and anything still importing it
-
-Find what still uses it:
-
-```bash
-grep -rn "mock-data" app components lib scripts --include=*.ts --include=*.tsx | grep -v "^lib/mock-data/"
-```
-
-Known candidates: `getUserPosts`, `getPostById`, `getPendingFollowRequests`.
-Convert each to a real query, then delete `lib/mock-data/`.
-
-**Check first:** `scripts/generate-seed.ts` was written to match the mock
-fixtures. Decide whether the seed script is still needed before deleting.
+## Open items
 
 ### Notifications don't link anywhere
 **Where:** `components/notification-item.tsx`
@@ -54,26 +39,25 @@ on first open (loading state inside the section, client-side call). Keep
 `comment_count` on `PostWithMeta` so the button label stays correct without
 fetching.
 
-### Keep `db/` in step with the live database
-The database is changed through the SQL Editor, so `db/` is only a record.
+### Database rebuild is untested
+`db/schema.sql` is a `supabase db dump` snapshot (2026-12-31); `functions.sql`,
+`policies.sql` and `triggers.sql` are the hand-edited sources. Nobody has tried
+rebuilding an empty project from them, so the run order is unconfirmed. Do this
+before David sets up his own project or a staging environment. After any
+schema change: edit the file, run it in the SQL Editor, re-dump `schema.sql`,
+and regenerate `lib/types/database.ts`.
 
-- Save `triggers.sql` as `db/triggers.sql`, re-dump `db/schema.sql`, diff it,
-  and add a line to `db/README.md`: "SQL here records manually applied changes;
-  edit the file first, then run it in the SQL Editor."
-- Copy `sql-record-goals.sql` into `db/` (`user_settings.timezone` column and
-  the `post_goals` policy that only allows your own active goals), then
-  regenerate `lib/types/database.ts` after any schema change.
-- Goals integrity: confirm the two CHECK constraints (`goals_cadence_consistent`,
-  `goals_active_needs_cadence`) are applied. Run the pre-check query first; it
-  must return no rows. Until then `parseCadence` is the only gate.
+### Post edit and delete
+- No "edited" marker; `updatePost` rewrites `content` and nothing records
+  that it changed.
+- A failed edit can leave a new, unused tag behind (tags are created before
+  the database function runs). Same cleanup as "Ghost tag cleanup" below.
 
 ### Not yet verified
-- A guest submitting New Record is redirected to login.
 - A tag used only on an "Only me" post doesn't appear in other accounts'
-  filters.
-- `post_goals` rejects linking a post to someone else's goal (run the test in
-  a transaction with `set local role authenticated`; see the SQL in the policy
-  notes).
+  filters (and does once the post becomes public).
+- `post_goals` rejects linking a post to someone else's goal (test in a
+  transaction with `set local role authenticated`).
 
 ---
 
@@ -86,11 +70,13 @@ Nothing writes these columns, and nothing reads them. Decide what a streak
 means for a weekly-count goal, and what changing a goal's frequency does to it,
 before building anything.
 
-### Goal links on a post can't change after posting
-**Where:** `app/actions/posts.ts` (links are written once, in `createPost`)
+### Goal links are fixed after posting
+**Where:** `app/actions/posts.ts` — `updatePost` changes text, tags and
+"Only me", not goal links
 
-Forgetting to link a goal means that check-in is lost. Scheduled together with
-post editing. Until then the link is immutable.
+Decided 2026-12-28: a post's goal links can't change after it is created, so
+forgetting to link a goal means that check-in is lost. Deleting a post removes
+its check-in. "Only me" doesn't affect goal progress either way.
 
 ### Changing frequency re-scores the current week
 **Where:** `updateGoal` / `lib/data/goals.ts`
@@ -126,9 +112,11 @@ way to see or change it in Settings, and it defaults to UTC until the first
 sync. Progress is owner-only, so other viewers never see a value computed in a
 different zone.
 
-### Seeded activity predates the current week
-**Not a bug.** Seed posts carry August dates, so against seed data alone every
-goal reads tier 1. Post through the app to see real tiers.
+### No screen lists another user's posts
+`getUserPosts` and `getPostById` had no callers and were removed with the mock
+data (2026-12-30). Other people's posts appear only in the Others feed. If a
+profile or `/post/[id]` page needs them, write real queries (they need the
+viewer's id for `viewer_has_lit`).
 
 ---
 
@@ -223,22 +211,6 @@ than "make an account".
 ---
 
 ## Known gaps
-
-### A filtered tag can outlive the posts that used it
-**Where:** `components/tag-filter.tsx` with `getMyTags()`
-
-The filter list is derived from tags the user has actually used. If every post
-carrying a selected tag is deleted, the tag disappears from the chip list while
-the `?tags=` parameter still names it — leaving a filter active with no visible
-way to see it's on.
-
-**Not reachable yet:** there is no post delete. The "All" chip clears the
-parameter, so a user can always get out.
-
-**To handle:** when post deletion is built, drop any selected tag ids that no
-longer appear in the user's tag list.
-
----
 
 ## Post MVP
 
